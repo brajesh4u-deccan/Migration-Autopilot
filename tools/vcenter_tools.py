@@ -75,7 +75,7 @@ async def vcenter_inventory_handler(
 
     # ── Real mode ────────────────────────────────────────────────────────────
     _check_import("pyVmomi", "pyvmomi>=8.0.0.1")
-    from pyVmomi import vim, vmodl               # type: ignore
+    from pyVmomi import vim                      # type: ignore  # vmodl removed — unused
     from pyVmomi import connect as vmconnect     # type: ignore
 
     host      = params["vcenter_host"]
@@ -371,71 +371,133 @@ async def guest_os_discovery_handler(
     try:
         client.connect(**connect_kwargs)
 
-        # OS release
-        os_release   = _run("cat /etc/os-release 2>/dev/null || echo ''")
-        kernel       = _run("uname -r")
-        hostname     = _run("hostname")
+        # ── Detect OS type first ──────────────────────────────────────────
+        uname_raw = _run("uname -s 2>/dev/null || echo 'Windows'")
+        is_windows = "windows" in uname_raw.lower() or uname_raw.strip() == ""
 
-        os_name = os_version = None
-        for line in os_release.splitlines():
-            if line.startswith("NAME="):
-                os_name    = line.split("=", 1)[1].strip('"')
-            if line.startswith("VERSION="):
-                os_version = line.split("=", 1)[1].strip('"')
+        if is_windows:
+            # ── Windows guest via SSH (OpenSSH on Windows Server 2019+) ──
+            # Note: for older Windows without OpenSSH, use winrm (see docs)
+            hostname    = _run("hostname")
+            os_raw      = _run('powershell -Command "(Get-WmiObject Win32_OperatingSystem).Caption" 2>$null')
+            ver_raw     = _run('powershell -Command "(Get-WmiObject Win32_OperatingSystem).Version" 2>$null')
+            os_name     = os_raw.strip() or "Windows (version unknown)"
+            os_version  = ver_raw.strip() or None
+            kernel_ver  = os_version
 
-        # Installed packages
-        pkg_raw = _run(
-            "rpm -qa --qf '%{NAME}-%{VERSION}\n' 2>/dev/null || "
-            "dpkg -l 2>/dev/null | awk 'NR>5{print $2\"-\"$3}' || echo ''"
-        )
-        packages = [p for p in pkg_raw.splitlines() if p][:100]  # cap at 100
+            # Installed software (top-100 by name)
+            pkg_raw  = _run(
+                'powershell -Command "Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* '
+                '| Select-Object DisplayName,DisplayVersion | Where-Object {$_.DisplayName} '
+                '| ForEach-Object {\"$($_.DisplayName) $($_.DisplayVersion)\"} | Select-Object -First 100" 2>$null'
+            )
+            packages = [p for p in pkg_raw.splitlines() if p.strip()][:100]
 
-        # Running services
-        svc_raw  = _run(
-            "systemctl list-units --type=service --state=running --no-legend 2>/dev/null | "
-            "awk '{print $1}' || service --status-all 2>&1 | grep '+' | awk '{print $4}'"
-        )
-        services = [s for s in svc_raw.splitlines() if s][:50]
+            # Running services
+            svc_raw  = _run(
+                'powershell -Command "Get-Service | Where-Object {$_.Status -eq \'Running\'} '
+                '| Select-Object -ExpandProperty Name" 2>$null'
+            )
+            services = [s.strip() for s in svc_raw.splitlines() if s.strip()][:50]
 
-        # Open ports
-        port_raw = _run(
-            "ss -tlnp 2>/dev/null | tail -n +2 || netstat -tlnp 2>/dev/null | tail -n +3"
-        )
-        open_ports: list[dict[str, Any]] = []
-        for line in port_raw.splitlines():
-            parts = line.split()
-            if len(parts) >= 4:
-                addr = parts[3] if len(parts) > 3 else parts[2]
-                pnum = addr.split(":")[-1]
+            # Open TCP ports — use netstat with a safe PowerShell one-liner
+            port_raw = _run(
+                "powershell -Command \""
+                "netstat -ano | Select-String LISTENING | "
+                "ForEach-Object { (($_ -split '\\\\s+')[4]) -replace '.*:','' } | "
+                "Sort-Object -Unique"
+                "\" 2>$null"
+            )
+            open_ports: list[dict[str, Any]] = []
+            for p in port_raw.splitlines():
                 try:
-                    open_ports.append({"port": int(pnum), "proto": "tcp"})
+                    open_ports.append({"port": int(p.strip()), "proto": "tcp"})
                 except ValueError:
                     pass
-        open_ports = open_ports[:30]
+            open_ports = open_ports[:30]
 
-        # Java versions
-        java_raw = _run(
-            "find /usr /opt -name 'java' -type f 2>/dev/null | "
-            "xargs -I{} {} -version 2>&1 | grep 'version' | head -5"
-        )
-        java_versions = [l.strip() for l in java_raw.splitlines() if l.strip()]
+            # Java versions
+            java_raw = _run(
+                'powershell -Command "Get-Command java -ErrorAction SilentlyContinue '
+                '| ForEach-Object { & $_.Source -version 2>&1 }" 2>$null'
+            )
+            java_versions = [l.strip() for l in java_raw.splitlines() if "version" in l.lower()]
 
-        # .NET versions
-        dotnet_raw    = _run("dotnet --list-runtimes 2>/dev/null || echo ''")
-        dotnet_versions = [l.strip() for l in dotnet_raw.splitlines() if l.strip()]
+            # .NET / .NET Framework versions
+            dotnet_raw = _run(
+                'powershell -Command '
+                '"(Get-ChildItem \'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\' -Recurse '
+                '| Get-ItemPropertyValue -Name Version -EA 0) -join \'\n\'" 2>$null'
+            )
+            dotnet_versions = [l.strip() for l in dotnet_raw.splitlines() if l.strip()]
+            # Also check .NET Core / .NET 5+
+            dotnet_core_raw = _run("dotnet --list-runtimes 2>$null")
+            dotnet_versions += [l.strip() for l in dotnet_core_raw.splitlines() if l.strip()]
+
+            discovery_method = "ssh_windows"
+
+        else:
+            # ── Linux guest ───────────────────────────────────────────────
+            os_release  = _run("cat /etc/os-release 2>/dev/null || echo ''")
+            kernel_ver  = _run("uname -r")
+            hostname    = _run("hostname")
+
+            os_name = os_version = None
+            for line in os_release.splitlines():
+                if line.startswith("NAME="):
+                    os_name    = line.split("=", 1)[1].strip('"')
+                if line.startswith("VERSION="):
+                    os_version = line.split("=", 1)[1].strip('"')
+
+            pkg_raw = _run(
+                "rpm -qa --qf '%{NAME}-%{VERSION}\n' 2>/dev/null || "
+                "dpkg -l 2>/dev/null | awk 'NR>5{print $2\"-\"$3}' || echo ''"
+            )
+            packages = [p for p in pkg_raw.splitlines() if p][:100]
+
+            svc_raw  = _run(
+                "systemctl list-units --type=service --state=running --no-legend 2>/dev/null | "
+                "awk '{print $1}' || service --status-all 2>&1 | grep '+' | awk '{print $4}'"
+            )
+            services = [s for s in svc_raw.splitlines() if s][:50]
+
+            port_raw = _run(
+                "ss -tlnp 2>/dev/null | tail -n +2 || netstat -tlnp 2>/dev/null | tail -n +3"
+            )
+            open_ports = []
+            for line in port_raw.splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    addr = parts[3] if len(parts) > 3 else parts[2]
+                    pnum = addr.split(":")[-1]
+                    try:
+                        open_ports.append({"port": int(pnum), "proto": "tcp"})
+                    except ValueError:
+                        pass
+            open_ports = open_ports[:30]
+
+            java_raw = _run(
+                "find /usr /opt -name 'java' -type f 2>/dev/null | "
+                "xargs -I{} {} -version 2>&1 | grep 'version' | head -5"
+            )
+            java_versions = [l.strip() for l in java_raw.splitlines() if l.strip()]
+
+            dotnet_raw      = _run("dotnet --list-runtimes 2>/dev/null || echo ''")
+            dotnet_versions = [l.strip() for l in dotnet_raw.splitlines() if l.strip()]
+            discovery_method = "ssh"
 
         info = GuestOSInfo(
             vm_name             = vm_name,
             hostname            = hostname,
             os_name             = os_name,
             os_version          = os_version,
-            kernel_version      = kernel,
+            kernel_version      = kernel_ver,
             installed_packages  = packages,
             running_services    = services,
             open_ports          = open_ports,
             java_versions       = java_versions,
             dotnet_versions     = dotnet_versions,
-            discovery_method    = "ssh",
+            discovery_method    = discovery_method,
         )
         return info.model_dump(mode="json")
 
@@ -534,16 +596,31 @@ async def network_topology_handler(
 
             if isinstance(net, vim.dvs.DistributedVirtualPortgroup):
                 ntype   = "distributed"
-                cfg     = net.config
-                if cfg and hasattr(cfg.defaultPortConfig, "vlan"):
-                    vlan_cfg = cfg.defaultPortConfig.vlan
+                cfg_net = net.config
+                if cfg_net and hasattr(cfg_net.defaultPortConfig, "vlan"):
+                    vlan_cfg = cfg_net.defaultPortConfig.vlan
                     if hasattr(vlan_cfg, "vlanId") and isinstance(vlan_cfg.vlanId, int):
                         vlan = vlan_cfg.vlanId
                         vlan_set.add(vlan)
+                # Extract gateway/subnet from DVPortgroup custom config fields if present
+                if cfg_net and hasattr(cfg_net, "description") and cfg_net.description:
+                    desc = cfg_net.description
+                    # Convention: description may contain "gw=10.0.1.1 subnet=10.0.1.0/24"
+                    for token in desc.split():
+                        if token.startswith("gw="):
+                            gateway = token[3:].strip()
+                        elif token.startswith("subnet="):
+                            subnet = token[7:].strip()
 
-            # Check for NSX segment (identified by tag/type annotation)
-            if "nsx" in net.name.lower() or "segment" in net.name.lower():
+            # NSX segment detection — by name heuristic OR opaque network type
+            is_opaque = isinstance(net, vim.OpaqueNetwork)
+            if is_opaque or "nsx" in net.name.lower() or "segment" in net.name.lower():
                 ntype = "nsx_segment"
+                # OpaqueNetwork ID often encodes subnet info in summary
+                if is_opaque and hasattr(net, "summary") and net.summary:
+                    opaque_id = getattr(net.summary, "opaqueNetworkId", None)
+                    if opaque_id:
+                        subnet = subnet or str(opaque_id)  # use as identifier until NSX API call
 
             connected = [vm.name for vm in (net.vm or [])]
             segments.append(NetworkTopologyEntry(
@@ -637,54 +714,160 @@ async def vm_migration_handler(
 
 
 async def _azure_migrate_handler(params: dict[str, Any], action: str) -> dict[str, Any]:
-    """Interact with the Azure Migrate REST API."""
-    _check_import("azure.mgmt.migrate", "azure-mgmt-migrate>=2.0.0 azure-identity>=1.16.0")
-    from azure.identity import DefaultAzureCredential   # type: ignore
-    from azure.mgmt.migrate import AzureMigrateV2       # type: ignore
+    """
+    Azure Migrate Server Migration — uses Azure REST API directly via httpx.
 
-    subscription_id  = params["subscription_id"]
-    resource_group   = params["resource_group"]
-    project_name     = params["migrate_project"]
-    vm_name          = params["vm_name"]
+    NOTE: azure-mgmt-migrate covers assessment/discovery only.  Actual VM
+    replication and cutover use Azure Site Recovery (ASR) REST APIs,
+    accessed here directly so we avoid a heavy SDK dependency.
 
+    Prerequisites:
+      - Azure Migrate appliance deployed and registered to the project
+      - VMs already discovered in the Azure Migrate project
+      - Service principal or managed identity with 'Contributor' on the
+        Recovery Services vault created by Azure Migrate
+
+    Required params:
+        subscription_id, resource_group, migrate_project, vault_name,
+        fabric_name, protection_container, vm_name, target_resource_group
+    Optional:
+        target_vm_sku  (e.g. "Standard_D4s_v3")
+        target_network (Azure VNet resource ID)
+    """
+    _check_import("httpx",           "httpx>=0.27.0")
+    _check_import("azure.identity",  "azure-identity>=1.16.0")
+
+    import httpx                                          # type: ignore
+    from azure.identity import DefaultAzureCredential    # type: ignore
+
+    subscription_id   = params["subscription_id"]
+    resource_group    = params["resource_group"]
+    vault_name        = params["vault_name"]              # Recovery Services vault
+    fabric_name       = params["fabric_name"]             # ASR fabric (= vCenter site)
+    container_name    = params["protection_container"]    # ASR protection container
+    vm_name           = params["vm_name"]
+    api_version       = "2023-06-01"                      # ASR stable API version
+
+    # Acquire bearer token
     credential = DefaultAzureCredential()
-    client     = AzureMigrateV2(credential, subscription_id)
+    token      = credential.get_token("https://management.azure.com/.default").token
+    headers    = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type":  "application/json",
+    }
+    base_url = (
+        f"https://management.azure.com/subscriptions/{subscription_id}"
+        f"/resourceGroups/{resource_group}"
+        f"/providers/Microsoft.RecoveryServices/vaults/{vault_name}"
+    )
 
+    # ── Replicate (enable replication) ──────────────────────────────────
     if action == "replicate":
-        # Trigger replication — requires Azure Migrate appliance already deployed
-        # and the machine already discovered in the project
-        job = client.replication_jobs.begin_start_replication(
-            resource_group_name = resource_group,
-            migrate_project_name= project_name,
-            machine_name        = vm_name,
-        ).result()
+        # Policy and replication extension must already exist in the vault.
+        # This call enables replication for the discovered machine.
+        item_name = vm_name.replace(" ", "_")
+        url = (
+            f"{base_url}/replicationFabrics/{fabric_name}"
+            f"/replicationProtectionContainers/{container_name}"
+            f"/replicationProtectedItems/{item_name}?api-version={api_version}"
+        )
+        payload = {
+            "properties": {
+                "policyId": (
+                    f"/subscriptions/{subscription_id}/resourceGroups/{resource_group}"
+                    f"/providers/Microsoft.RecoveryServices/vaults/{vault_name}"
+                    f"/replicationPolicies/MigratePolicy"
+                ),
+                "providerSpecificDetails": {
+                    "instanceType": "VMwareCbt",
+                    "vmwareMachineId": params.get("vmware_machine_id", ""),
+                    "targetResourceGroupId": (
+                        f"/subscriptions/{subscription_id}"
+                        f"/resourceGroups/{params.get('target_resource_group', resource_group)}"
+                    ),
+                    "targetNetworkId": params.get("target_network", ""),
+                    "targetVmSize":    params.get("target_vm_sku", "Standard_D4s_v3"),
+                    "licenseType":     params.get("license_type", "NoLicenseType"),
+                    "dataMoverRunAsAccountId": params.get("data_mover_account_id", ""),
+                    "snapshotRunAsAccountId":  params.get("snapshot_account_id", ""),
+                },
+            }
+        }
+        async with httpx.AsyncClient() as c:
+            resp = await c.put(url, json=payload, headers=headers, timeout=60)
+            resp.raise_for_status()
+            data = resp.json()
         return VMigrationJob(
-            job_id      = str(job.name or "job-pending"),
-            vm_name     = vm_name,
-            tool        = "azure_migrate",
-            status      = "replicating",
-            target      = params.get("target_resource_group", ""),
-            started_at  = datetime.utcnow(),
-            progress_pct= 0.0,
+            job_id       = data.get("name", f"asr-{vm_name}"),
+            vm_name      = vm_name,
+            tool         = "azure_migrate",
+            status       = "replicating",
+            target       = params.get("target_resource_group", resource_group),
+            started_at   = datetime.utcnow(),
+            progress_pct = 0.0,
         ).model_dump(mode="json")
 
+    # ── Cutover (migrate the VM) ─────────────────────────────────────────
     if action == "cutover":
-        job = client.replication_jobs.begin_test_migrate_cleanup(
-            resource_group_name = resource_group,
-            migrate_project_name= project_name,
-            machine_name        = vm_name,
-        ).result()
+        item_name = vm_name.replace(" ", "_")
+        url = (
+            f"{base_url}/replicationFabrics/{fabric_name}"
+            f"/replicationProtectionContainers/{container_name}"
+            f"/replicationProtectedItems/{item_name}/migrate?api-version={api_version}"
+        )
+        payload = {
+            "properties": {
+                "providerSpecificDetails": {
+                    "instanceType":    "VMwareCbt",
+                    "performShutdown": str(params.get("perform_shutdown", True)).lower(),
+                }
+            }
+        }
+        async with httpx.AsyncClient() as c:
+            resp = await c.post(url, json=payload, headers=headers, timeout=60)
+            resp.raise_for_status()
+            data = resp.json()
         return VMigrationJob(
-            job_id       = str(job.name or "cutover-pending"),
+            job_id       = data.get("name", f"cutover-{vm_name}"),
             vm_name      = vm_name,
             tool         = "azure_migrate",
             status       = "cutover",
-            target       = params.get("target_resource_group", ""),
+            target       = params.get("target_resource_group", resource_group),
             started_at   = datetime.utcnow(),
             progress_pct = 90.0,
         ).model_dump(mode="json")
 
-    raise ValueError(f"Unsupported Azure Migrate action: '{action}'")
+    # ── Status (check replication health) ────────────────────────────────
+    if action == "status":
+        item_name = vm_name.replace(" ", "_")
+        url = (
+            f"{base_url}/replicationFabrics/{fabric_name}"
+            f"/replicationProtectionContainers/{container_name}"
+            f"/replicationProtectedItems/{item_name}?api-version={api_version}"
+        )
+        async with httpx.AsyncClient() as c:
+            resp = await c.get(url, headers=headers, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+        props      = data.get("properties", {})
+        pct_raw    = props.get("providerSpecificDetails", {}).get("migrationProgressPercentage", 0)
+        state      = props.get("migrationState", "Unknown")
+        state_map  = {
+            "EnableMigrationInProgress": "replicating",
+            "MigrationSucceeded":        "completed",
+            "MigrationFailed":           "failed",
+            "MigrationInProgress":       "cutover",
+        }
+        return VMigrationJob(
+            job_id       = data.get("name", item_name),
+            vm_name      = vm_name,
+            tool         = "azure_migrate",
+            status       = state_map.get(state, state.lower()),
+            target       = params.get("target_resource_group", resource_group),
+            progress_pct = float(pct_raw),
+        ).model_dump(mode="json")
+
+    raise ValueError(f"Unsupported Azure Migrate action: '{action}'. Use: replicate | cutover | status")
 
 
 async def _hcx_migration_handler(params: dict[str, Any], action: str) -> dict[str, Any]:
@@ -702,14 +885,19 @@ async def _hcx_migration_handler(params: dict[str, Any], action: str) -> dict[st
     headers  = {"Content-Type": "application/json", "x-hm-authorization": token}
 
     if action == "replicate":
+        # POST /hybridity/api/migrations — start Replication Assisted vMotion (RAV)
         payload = {
-            "migrationType":  "RAV",   # Replication Assisted vMotion
-            "sourceSite":     params.get("source_site", "OnPrem"),
+            "migrationType":  "RAV",
+            "sourceSite":     params.get("source_site",  "OnPrem"),
             "destinationSite":params.get("target_site",  "Azure-VMC"),
-            "migrateVMs": [{"vmName": vm_name}],
+            "migrateVMs": [{
+                "vmName":       vm_name,
+                "trunkNICs":    params.get("trunk_nics",    []),
+                "transferNICs": params.get("transfer_nics", []),
+            }],
         }
         async with httpx.AsyncClient(verify=params.get("ssl_verify", True)) as c:
-            resp = await c.post(f"{hcx_url}/hybridity/api/migrations", json=payload, headers=headers)
+            resp = await c.post(f"{hcx_url}/hybridity/api/migrations", json=payload, headers=headers, timeout=60)
             resp.raise_for_status()
             data = resp.json()
         return VMigrationJob(
@@ -721,7 +909,52 @@ async def _hcx_migration_handler(params: dict[str, Any], action: str) -> dict[st
             progress_pct= 0.0,
         ).model_dump(mode="json")
 
-    raise ValueError(f"Unsupported HCX action: '{action}'")
+    if action == "cutover":
+        # POST /hybridity/api/migrations/{migrationId}/actions — trigger cutover
+        migration_id = params.get("migration_id", "")
+        if not migration_id:
+            raise ValueError("'migration_id' is required for HCX cutover action")
+        url = f"{hcx_url}/hybridity/api/migrations/{migration_id}/actions"
+        payload = {"action": "switchOver", "forcePowerOff": params.get("force_power_off", False)}
+        async with httpx.AsyncClient(verify=params.get("ssl_verify", True)) as c:
+            resp = await c.post(url, json=payload, headers=headers, timeout=60)
+            resp.raise_for_status()
+            data = resp.json()
+        return VMigrationJob(
+            job_id       = migration_id,
+            vm_name      = vm_name,
+            tool         = "vmware_hcx",
+            status       = "cutover",
+            started_at   = datetime.utcnow(),
+            progress_pct = 90.0,
+        ).model_dump(mode="json")
+
+    if action == "status":
+        # GET /hybridity/api/migrations/{migrationId}
+        migration_id = params.get("migration_id", "")
+        if not migration_id:
+            raise ValueError("'migration_id' is required for HCX status action")
+        url = f"{hcx_url}/hybridity/api/migrations/{migration_id}"
+        async with httpx.AsyncClient(verify=params.get("ssl_verify", True)) as c:
+            resp = await c.get(url, headers=headers, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+        state_map = {
+            "RUNNING":      "replicating",
+            "COMPLETED":    "completed",
+            "FAILED":       "failed",
+            "SWITCHINGOVER":"cutover",
+        }
+        raw_state = data.get("state", "UNKNOWN").upper()
+        return VMigrationJob(
+            job_id       = migration_id,
+            vm_name      = vm_name,
+            tool         = "vmware_hcx",
+            status       = state_map.get(raw_state, raw_state.lower()),
+            progress_pct = float(data.get("progressPercentage", 0)),
+        ).model_dump(mode="json")
+
+    raise ValueError(f"Unsupported HCX action: '{action}'. Use: replicate | cutover | status")
 
 
 async def _vmotion_handler(params: dict[str, Any], action: str) -> dict[str, Any]:
@@ -765,9 +998,15 @@ async def _vmotion_handler(params: dict[str, Any], action: str) -> dict[str, Any
         if tgt_host_obj is None:
             raise ValueError(f"Target host '{tgt_host}' not found in vCenter")
 
-        relocate_spec              = vim.vm.RelocateSpec()
-        relocate_spec.host         = tgt_host_obj
-        relocate_spec.pool         = tgt_host_obj.parent.resourcePool
+        relocate_spec      = vim.vm.RelocateSpec()
+        relocate_spec.host = tgt_host_obj
+        # resourcePool lives on ClusterComputeResource or ComputeResource parent
+        # getattr guard prevents AttributeError on standalone hosts outside a cluster
+        parent_pool = getattr(tgt_host_obj.parent, "resourcePool", None)
+        if parent_pool is None and hasattr(tgt_host_obj, "parent"):
+            # Standalone host — use the host's own resource pool
+            parent_pool = getattr(tgt_host_obj, "resourcePool", None)
+        relocate_spec.pool = parent_pool
 
         if tgt_ds:
             ds_view = content.viewManager.CreateContainerView(

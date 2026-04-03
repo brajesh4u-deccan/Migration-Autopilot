@@ -129,11 +129,61 @@ class MasterOrchestrator:
             console.print(f"  [cyan]→[/] {msg}")
 
         # ── PHASE 1: DISCOVERY ─────────────────────────────────────────
-        self._print_phase_header("1", "DISCOVERY", "Crawling repos, cloud inventory, K8s & APM")
-        notify("discovery", f"Discovering {len(apps_input)} applications…")
+        # Choose discovery path:
+        #   vCenter mode  — vcenter_host set in config, or vcenter_import_file set
+        #   Default mode  — git repos + cloud inventory + K8s + APM
+        use_vcenter = bool(
+            self.config.vcenter_host or self.config.vcenter_import_file
+        )
 
-        with self._spinner("Discovering applications"):
-            discovered = await self.discovery.discover_portfolio(apps_input)
+        if use_vcenter:
+            source_label = (
+                f"file import: {self.config.vcenter_import_file}"
+                if self.config.vcenter_import_file
+                else f"vCenter: {self.config.vcenter_host}"
+            )
+            self._print_phase_header(
+                "1", "DISCOVERY",
+                f"On-premises VM discovery via {source_label}",
+            )
+            notify("discovery", f"Discovering on-prem VMs from {source_label}…")
+
+            vcenter_params: dict[str, Any] = {}
+            if self.config.vcenter_host:
+                vcenter_params = {
+                    "vcenter_host":       self.config.vcenter_host,
+                    "vcenter_user":       self.config.vcenter_user,
+                    "vcenter_password":   self.config.vcenter_password,
+                    "vcenter_port":       self.config.vcenter_port,
+                    "vcenter_ssl_verify": self.config.vcenter_ssl_verify,
+                    "vcenter_datacenter": self.config.vcenter_datacenter,
+                }
+
+            ssh_params: dict[str, Any] | None = None
+            if self.config.guest_ssh_user:
+                ssh_params = {
+                    "ssh_user":     self.config.guest_ssh_user,
+                    "ssh_port":     22,
+                    "timeout":      self.config.guest_ssh_timeout,
+                }
+                if self.config.guest_ssh_key:
+                    ssh_params["ssh_key"] = self.config.guest_ssh_key
+                elif self.config.guest_ssh_password:
+                    ssh_params["ssh_password"] = self.config.guest_ssh_password
+
+            with self._spinner("Discovering on-premises VMs"):
+                discovered = await self.discovery.discover_vcenter_portfolio(
+                    vcenter_params = vcenter_params,
+                    ssh_params     = ssh_params,
+                    import_file    = self.config.vcenter_import_file or None,
+                )
+
+        else:
+            self._print_phase_header("1", "DISCOVERY", "Crawling repos, cloud inventory, K8s & APM")
+            notify("discovery", f"Discovering {len(apps_input)} applications…")
+
+            with self._spinner("Discovering applications"):
+                discovered = await self.discovery.discover_portfolio(apps_input)
 
         self._print_phase_summary("Discovery", f"{len(discovered)} applications discovered")
 
