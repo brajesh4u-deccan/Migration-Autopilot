@@ -104,6 +104,122 @@ class Application(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# vCenter / On-Premises VM Discovery Models
+# ---------------------------------------------------------------------------
+
+class VMPowerState(str, Enum):
+    ON          = "poweredOn"
+    OFF         = "poweredOff"
+    SUSPENDED   = "suspended"
+    UNKNOWN     = "unknown"
+
+
+class VMwareVM(BaseModel):
+    """Represents a single VM discovered from vCenter."""
+    vm_id:              str
+    name:               str
+    guest_os:           str | None = None
+    guest_os_full:      str | None = None          # e.g. "Microsoft Windows Server 2019 (64-bit)"
+    power_state:        VMPowerState = VMPowerState.UNKNOWN
+    ip_addresses:       list[str]    = Field(default_factory=list)
+    cpu_count:          int  = 0
+    memory_mb:          int  = 0                   # MiB
+    disk_gb:            float = 0.0                # total provisioned GB
+    disks:              list[dict[str, Any]] = Field(default_factory=list)
+    network_adapters:   list[dict[str, Any]] = Field(default_factory=list)
+    host_name:          str | None = None          # ESXi host
+    datacenter:         str | None = None
+    cluster:            str | None = None
+    datastore:          str | None = None
+    folder:             str | None = None
+    tags:               dict[str, str] = Field(default_factory=dict)
+    annotation:         str | None = None
+    tools_status:       str | None = None          # VMware Tools status
+    source:             str = "vcenter"            # vcenter | file_import
+
+
+class VMwareHost(BaseModel):
+    """ESXi host details."""
+    host_id:        str
+    name:           str
+    cpu_cores:      int   = 0
+    memory_mb:      int   = 0
+    vm_count:       int   = 0
+    cluster:        str | None = None
+    version:        str | None = None              # ESXi version
+
+
+class VMwareDatastore(BaseModel):
+    """vCenter datastore."""
+    datastore_id:   str
+    name:           str
+    type:           str    = "VMFS"               # VMFS | NFS | vSAN
+    capacity_gb:    float  = 0.0
+    free_gb:        float  = 0.0
+
+
+class VMwareNetwork(BaseModel):
+    """vCenter port group or NSX segment."""
+    network_id:     str
+    name:           str
+    vlan_id:        int | None  = None
+    type:           str         = "standard"      # standard | distributed | nsx
+    connected_vms:  list[str]   = Field(default_factory=list)
+
+
+class VCenterInventory(BaseModel):
+    """Full vCenter inventory snapshot."""
+    vcenter_host:   str
+    datacenter:     str | None  = None
+    vms:            list[VMwareVM]        = Field(default_factory=list)
+    hosts:          list[VMwareHost]      = Field(default_factory=list)
+    datastores:     list[VMwareDatastore] = Field(default_factory=list)
+    networks:       list[VMwareNetwork]   = Field(default_factory=list)
+    collected_at:   datetime              = Field(default_factory=datetime.utcnow)
+    source:         str = "vcenter"               # vcenter | file_import
+
+
+class GuestOSInfo(BaseModel):
+    """Guest OS discovery result from SSH / WMI interrogation."""
+    vm_name:            str
+    hostname:           str | None            = None
+    os_name:            str | None            = None
+    os_version:         str | None            = None
+    kernel_version:     str | None            = None
+    installed_packages: list[str]             = Field(default_factory=list)
+    running_services:   list[str]             = Field(default_factory=list)
+    open_ports:         list[dict[str, Any]]  = Field(default_factory=list)   # [{port, proto, service}]
+    java_versions:      list[str]             = Field(default_factory=list)
+    dotnet_versions:    list[str]             = Field(default_factory=list)
+    discovery_method:   str = "ssh"            # ssh | wmi | vmware_tools
+    collected_at:       datetime               = Field(default_factory=datetime.utcnow)
+
+
+class NetworkTopologyEntry(BaseModel):
+    """A single network segment/VLAN with attached VMs."""
+    segment_name:   str
+    vlan_id:        int | None  = None
+    segment_type:   str         = "portgroup"  # portgroup | nsx_segment | vds
+    gateway:        str | None  = None
+    subnet:         str | None  = None
+    connected_vms:  list[str]   = Field(default_factory=list)
+
+
+class VMigrationJob(BaseModel):
+    """Tracks a VM migration job (Azure Migrate / HCX / vMotion)."""
+    job_id:         str
+    vm_name:        str
+    tool:           str                    # azure_migrate | vmware_hcx | vmotion
+    status:         str = "pending"        # pending | replicating | cutover | completed | failed
+    source_host:    str | None  = None
+    target:         str | None  = None     # target resource group / cluster / host
+    started_at:     datetime | None = None
+    completed_at:   datetime | None = None
+    error_message:  str | None  = None
+    progress_pct:   float = 0.0
+
+
+# ---------------------------------------------------------------------------
 # Analysis Models
 # ---------------------------------------------------------------------------
 

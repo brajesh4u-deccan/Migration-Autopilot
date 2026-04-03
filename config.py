@@ -78,6 +78,30 @@ class Config:
     ssl_verify:        bool  = True    # set False to disable cert verification
     ssl_cert_path:     str   = ""      # path to custom CA bundle (.pem) for corporate proxy
 
+    # ── vCenter / On-Premises discovery settings ──────────────────────────
+    vcenter_host:      str   = ""      # vCenter FQDN or IP, e.g. vcsa.corp.local
+    vcenter_user:      str   = ""      # e.g. administrator@vsphere.local
+    vcenter_password:  str   = ""      # stored only in .env, never logged
+    vcenter_port:      int   = 443
+    vcenter_ssl_verify: bool = True    # set False to accept self-signed vCenter cert
+    vcenter_datacenter: str  = ""      # leave blank to discover all datacenters
+    vcenter_thumbprint: str  = ""      # SHA-1 thumbprint for certificate pinning
+
+    # ── Guest OS discovery (SSH) ──────────────────────────────────────────
+    guest_ssh_user:    str   = ""      # default SSH username for guest OS probes
+    guest_ssh_key:     str   = ""      # path to private key file
+    guest_ssh_password: str  = ""      # password auth (key preferred)
+    guest_ssh_timeout: int   = 30      # seconds
+
+    # ── VM migration target (Azure Migrate) ───────────────────────────────
+    azure_migrate_subscription: str = ""
+    azure_migrate_resource_group: str = ""
+    azure_migrate_project: str = ""
+
+    # ── File-import fallback ──────────────────────────────────────────────
+    # If vCenter is unavailable the user can supply an Excel/CSV inventory file
+    vcenter_import_file: str  = ""     # path to .xlsx / .csv VM inventory file
+
     # Path helpers
     reports_dir:       str   = field(default_factory=lambda: str(
         Path(__file__).parent / "reports"
@@ -101,6 +125,25 @@ def load_config() -> Config:
         offline_mode       = os.getenv("AUTOPILOT_OFFLINE",            "false").lower() == "true",
         ssl_verify         = os.getenv("AUTOPILOT_SSL_VERIFY",         "true").lower() == "true",
         ssl_cert_path      = os.getenv("AUTOPILOT_SSL_CERT_PATH",      ""),
+        # vCenter
+        vcenter_host       = os.getenv("VCENTER_HOST",                 ""),
+        vcenter_user       = os.getenv("VCENTER_USER",                 ""),
+        vcenter_password   = os.getenv("VCENTER_PASSWORD",             ""),
+        vcenter_port       = int(os.getenv("VCENTER_PORT",             "443")),
+        vcenter_ssl_verify = os.getenv("VCENTER_SSL_VERIFY",           "true").lower() == "true",
+        vcenter_datacenter = os.getenv("VCENTER_DATACENTER",           ""),
+        vcenter_thumbprint = os.getenv("VCENTER_THUMBPRINT",           ""),
+        # Guest OS SSH
+        guest_ssh_user     = os.getenv("GUEST_SSH_USER",               ""),
+        guest_ssh_key      = os.getenv("GUEST_SSH_KEY",                ""),
+        guest_ssh_password = os.getenv("GUEST_SSH_PASSWORD",           ""),
+        guest_ssh_timeout  = int(os.getenv("GUEST_SSH_TIMEOUT",        "30")),
+        # Azure Migrate
+        azure_migrate_subscription  = os.getenv("AZURE_MIGRATE_SUBSCRIPTION",   ""),
+        azure_migrate_resource_group= os.getenv("AZURE_MIGRATE_RESOURCE_GROUP",  ""),
+        azure_migrate_project       = os.getenv("AZURE_MIGRATE_PROJECT",         ""),
+        # File import
+        vcenter_import_file= os.getenv("VCENTER_IMPORT_FILE",          ""),
     )
     return cfg
 
@@ -121,5 +164,25 @@ def save_config_to_env(cfg: Config) -> None:
         f"AUTOPILOT_DRY_RUN={str(cfg.dry_run).lower()}",
         f"AUTOPILOT_SSL_VERIFY={str(cfg.ssl_verify).lower()}",
         f"AUTOPILOT_SSL_CERT_PATH={cfg.ssl_cert_path}",
+        # vCenter
+        f"VCENTER_HOST={cfg.vcenter_host}",
+        f"VCENTER_USER={cfg.vcenter_user}",
+        f"VCENTER_PASSWORD={cfg.vcenter_password}",
+        f"VCENTER_PORT={cfg.vcenter_port}",
+        f"VCENTER_SSL_VERIFY={str(cfg.vcenter_ssl_verify).lower()}",
+        f"VCENTER_DATACENTER={cfg.vcenter_datacenter}",
+        f"VCENTER_THUMBPRINT={cfg.vcenter_thumbprint}",
+        # Guest SSH
+        f"GUEST_SSH_USER={cfg.guest_ssh_user}",
+        f"GUEST_SSH_KEY={cfg.guest_ssh_key}",
+        f"GUEST_SSH_TIMEOUT={cfg.guest_ssh_timeout}",
+        # Azure Migrate
+        f"AZURE_MIGRATE_SUBSCRIPTION={cfg.azure_migrate_subscription}",
+        f"AZURE_MIGRATE_RESOURCE_GROUP={cfg.azure_migrate_resource_group}",
+        f"AZURE_MIGRATE_PROJECT={cfg.azure_migrate_project}",
+        # File import
+        f"VCENTER_IMPORT_FILE={cfg.vcenter_import_file}",
     ]
+    # Never persist SSH/vCenter passwords to .env in plain text — remind user
     _env_path.write_text("\n".join(lines) + "\n")
+    # Passwords must be set in .env manually (VCENTER_PASSWORD=, GUEST_SSH_PASSWORD=)

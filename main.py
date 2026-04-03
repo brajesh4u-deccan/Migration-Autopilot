@@ -209,6 +209,163 @@ def run_setup_wizard(skip_api_key: bool = False) -> "Config":
     console.print("[green]✓ Configuration saved to .env[/]\n")
     return cfg
 
+# ── vCenter / On-Prem Discovery Wizard ──────────────────────────────────
+
+def run_vcenter_wizard(cfg: "Config") -> "Config":
+    """
+    Interactive wizard for vCenter / on-prem VM discovery.
+    Offers three paths:
+      1. Connect live to vCenter (pyVmomi)
+      2. Upload an Excel / CSV VM inventory file
+      3. Skip (use dry-run simulation)
+    Updates cfg in-place and saves to .env.
+    """
+    from config import save_config_to_env
+
+    console.print(Rule("[bold green]On-Premises / vCenter Discovery Setup[/]"))
+    console.print()
+    console.print(
+        "Migration Autopilot can discover on-premises VMs from:\n"
+        "  [bold cyan]1[/]  Live vCenter connection  [dim](pyVmomi — requires network access to vCenter)[/]\n"
+        "  [bold cyan]2[/]  Upload Excel / CSV file   [dim](offline — vCenter extract, RVTools export, custom sheet)[/]\n"
+        "  [bold cyan]3[/]  Skip                      [dim](use built-in dry-run simulation data)[/]\n"
+    )
+
+    vcenter_choice = Prompt.ask(
+        "  Choose discovery source",
+        choices=["1", "2", "3"],
+        default="3",
+    )
+
+    # ── Option 1: Live vCenter ─────────────────────────────────────────
+    if vcenter_choice == "1":
+        console.print()
+        console.print("[bold]vCenter Connection Settings[/]\n")
+        console.print(
+            "  [dim]Credentials are stored in .env. "
+            "Passwords are written only to .env — never logged or sent to the LLM.[/]\n"
+        )
+
+        cfg.vcenter_host = Prompt.ask(
+            "  vCenter host (FQDN or IP)",
+            default=cfg.vcenter_host or "vcsa.corp.local",
+        ).strip()
+
+        cfg.vcenter_user = Prompt.ask(
+            "  vCenter username",
+            default=cfg.vcenter_user or "administrator@vsphere.local",
+        ).strip()
+
+        cfg.vcenter_password = getpass.getpass(
+            "  vCenter password (hidden): "
+        ).strip()
+
+        cfg.vcenter_port = int(Prompt.ask(
+            "  vCenter port", default=str(cfg.vcenter_port or 443)
+        ))
+
+        cfg.vcenter_ssl_verify = Confirm.ask(
+            "  Verify SSL certificate?"
+            " [dim](set No for self-signed vCenter certificates)[/]",
+            default=cfg.vcenter_ssl_verify,
+        )
+
+        cfg.vcenter_datacenter = Prompt.ask(
+            "  Filter to datacenter name [dim](leave blank for all)[/]",
+            default=cfg.vcenter_datacenter or "",
+        ).strip()
+
+        # Guest OS SSH (optional)
+        console.print()
+        do_ssh = Confirm.ask(
+            "  Configure SSH credentials for guest OS discovery?"
+            " [dim](fingerprints installed software, services, open ports)[/]",
+            default=True,
+        )
+        if do_ssh:
+            cfg.guest_ssh_user = Prompt.ask(
+                "  Default SSH username", default=cfg.guest_ssh_user or "root"
+            ).strip()
+            ssh_auth = Prompt.ask(
+                "  SSH auth method",
+                choices=["key", "password"],
+                default="key",
+            )
+            if ssh_auth == "key":
+                cfg.guest_ssh_key = Prompt.ask(
+                    "  Path to SSH private key file",
+                    default=cfg.guest_ssh_key or "~/.ssh/id_rsa",
+                ).strip()
+            else:
+                cfg.guest_ssh_password = getpass.getpass(
+                    "  SSH password (hidden): "
+                ).strip()
+
+        # Azure Migrate target (optional)
+        console.print()
+        do_migrate = Confirm.ask(
+            "  Configure Azure Migrate as the migration target?",
+            default=False,
+        )
+        if do_migrate:
+            cfg.azure_migrate_subscription   = Prompt.ask("  Azure Subscription ID").strip()
+            cfg.azure_migrate_resource_group = Prompt.ask("  Resource Group").strip()
+            cfg.azure_migrate_project        = Prompt.ask("  Azure Migrate Project name").strip()
+
+        cfg.dry_run = False   # user has provided live credentials
+        save_config_to_env(cfg)
+        console.print()
+        console.print(
+            Panel(
+                f"[bold]vCenter:[/]     {cfg.vcenter_host}\n"
+                f"[bold]User:[/]        {cfg.vcenter_user}\n"
+                f"[bold]SSL verify:[/]  {cfg.vcenter_ssl_verify}\n"
+                f"[bold]Datacenter:[/]  {cfg.vcenter_datacenter or '(all)'}\n"
+                f"[bold]SSH user:[/]    {cfg.guest_ssh_user or '(not configured)'}\n"
+                + (f"[bold]Azure Migrate:[/] {cfg.azure_migrate_project}" if cfg.azure_migrate_project else ""),
+                title="[bold green]vCenter Configuration Saved[/]",
+                border_style="green",
+            )
+        )
+
+    # ── Option 2: File import ────────────────────────────────────────
+    elif vcenter_choice == "2":
+        console.print()
+        console.print("[bold]VM Inventory File Import[/]\n")
+        console.print(
+            "  Accepted formats: [cyan].xlsx[/] (Excel) or [cyan].csv[/]\n"
+            "  Expected columns  [dim](column names are case-insensitive):[/]\n"
+            "    VM Name, IP Address, Guest OS, CPU Count, Memory (GB), Disk (GB),\n"
+            "    Power State, ESXi Host, Cluster, Datacenter, Datastore,\n"
+            "    Network, Team Owner, Criticality, Annotation/Notes\n"
+            "\n"
+            "  [dim]Tip: RVTools exports (vInfo tab) and VMware Live Recovery exports\n"
+            "  are compatible with minor column renaming.[/]\n"
+        )
+
+        while True:
+            file_path = Prompt.ask("  Path to inventory file").strip()
+            from pathlib import Path as _Path
+            if _Path(file_path).exists():
+                break
+            console.print(
+                f"  [red]\u26a0  File not found: {file_path}[/]\n"
+                "  Please enter a valid absolute or relative path, or press Ctrl+C to skip."
+            )
+
+        cfg.vcenter_import_file = file_path
+        cfg.dry_run             = False
+        save_config_to_env(cfg)
+        console.print(f"  [green]\u2713[/] Import file set: [cyan]{file_path}[/]\n")
+
+    # ── Option 3: Skip (dry-run simulation) ───────────────────────────
+    else:
+        console.print(
+            "  [dim]Skipping vCenter setup — discovery will use simulated on-prem data.[/]\n"
+        )
+
+    console.print()
+    return cfg
 
 # ── Portfolio Input ────────────────────────────────────────────────────────
 
@@ -339,6 +496,16 @@ async def main(
         cfg.dry_run      = True
         if not cfg.api_key:
             cfg.api_key  = "offline-no-key"
+
+    # ── 1b. vCenter / On-prem discovery wizard ───────────────────────────
+    if not offline and not demo:
+        # Only show when running interactively (not in full-demo/offline mode)
+        show_vcenter = Confirm.ask(
+            "  Configure on-premises / vCenter VM discovery?",
+            default=False,
+        )
+        if show_vcenter:
+            cfg = run_vcenter_wizard(cfg)
 
     # ── 2. Portfolio input ─────────────────────────────────────────────
     apps_input = collect_portfolio_input(use_demo=demo)
