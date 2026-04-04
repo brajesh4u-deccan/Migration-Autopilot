@@ -2513,6 +2513,9 @@ reports/
 ## 📊 Migration Readiness Score (MRS)
 
 ```
+MRS = Migration Readiness Score — a composite 0–100 score computed by the mrs_compute tool that indicates how ready an application/VM is to be migrated.
+
+
 MRS = code_quality      × 0.20
     + security_score    × 0.25   ← highest weight
     + dep_clarity       × 0.20
@@ -2524,7 +2527,68 @@ MRS = code_quality      × 0.20
 60–79 → Needs minor remediation
 40–59 → Needs significant work
  < 40 → Retire / Replace candidate
+
+How it's calculated — a weighted sum of 6 sub-scores:
+Sub-score	Weight	What it measures
+
+security	25%	Penalised for critical CVEs (−25 pts each), high CVEs (−10 pts each), and SAST findings (−8 pts each)
+
+code_quality	20%	Static code quality indicators
+
+dep_clarity	20%	Dependency clarity — lower score if the app has many complex dependencies
+
+containerization	15%	Whether a Dockerfile exists and the app is container-ready
+
+config_extern	10%	Whether config is externalised (env vars, secrets manager) vs hard-coded
+
+test_coverage	10%	Test coverage percentage
+
+The MRS label directly drives the migration strategy recommendation: high scores → rehost/replatform, low scores → refactor or retire.
+
 ```
+
+CVE Scores
+Sourced from the cve_lookup tool (scanner: Grype + OSV). Each vulnerability has:
+
+Field	Description
+cve_id	CVE identifier, e.g. CVE-2021-44228
+severity	CRITICAL / HIGH / MEDIUM / LOW / INFO
+cvss_score	CVSS v3 numeric score (0.0–10.0)
+package	Affected library + version, e.g. log4j-core:2.14.1
+fix_version	Version that resolves it
+description	Short description
+Demo data (simulated in --offline mode):
+
+CVE	Severity	CVSS	Package	Description
+CVE-2021-44228	CRITICAL	10.0	log4j-core:2.14.1	Log4Shell RCE
+CVE-2022-23302	HIGH	8.8	log4j-core:2.14.1	Log4j deserialization
+CVE-2021-23337	HIGH	7.2	lodash:4.17.20	Prototype pollution
+Impact on MRS: Each CRITICAL CVE deducts 25 pts and each HIGH CVE deducts 10 pts from the security_score sub-score (capped at 5 minimum), which carries 25% weight in the final MRS.
+
+SAST Scores
+Sourced from the sast_scan tool (scanner: Semgrep). Each finding has:
+
+Field	Description
+rule_id	CWE rule identifier, e.g. CWE-89
+severity	CRITICAL / HIGH / MEDIUM / LOW
+file_path	Source file where issue was found
+message	Description of the vulnerability
+source	semgrep | sonarqube | gitleaks
+Demo findings:
+
+Rule	Severity	File	Issue
+CWE-89	HIGH	src/db/query.java	SQL injection via string concatenation
+CWE-798	CRITICAL	src/config/keys.java	Hardcoded credential detected
+CWE-79	MEDIUM	src/api/render.java	Reflected XSS in user input
+Impact on MRS: Each SAST finding deducts 8 pts from security_score (up to a maximum deduction of 60 pts), contributing to the 25% security weight in MRS.
+
+Combined Impact Formula
+So an app with 1 CRITICAL CVE + 1 HIGH CVE + 2 SAST findings scores:
+100 − 25 − 10 − 16 = 49 → contributes 49 × 0.25 = 12.25 pts to MRS security dimension.
+
+security_score = max(100 − (critical_cves × 25) − (high_cves × 10) − (sast_findings × 8), 5)
+MRS security contribution = security_score × 0.25
+
 
 ---
 
