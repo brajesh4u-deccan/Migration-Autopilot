@@ -109,6 +109,7 @@ class MasterOrchestrator:
         self,
         apps_input:   list[dict[str, Any]],
         wave_limit:   int | None = None,
+        infra_only:   bool = False,
         on_progress:  Callable[[str, str], None] | None = None,
     ) -> PortfolioState:
         """
@@ -122,6 +123,7 @@ class MasterOrchestrator:
         5. Planning
         6. [Gate] Wave plan approval
         7. Per-wave: Refactoring → [Gate] PR Review → Validation → [Gate] Sign-off
+           (steps 7+ skipped when infra_only=True)
         """
         def notify(phase: str, msg: str) -> None:
             if on_progress:
@@ -234,6 +236,22 @@ class MasterOrchestrator:
             return self.state
 
         # ── PHASES 4–5: REFACTORING & VALIDATION (per wave) ───────────
+        # Skipped in infra_only mode — VM wave plan is the final output.
+        if infra_only:
+            console.print(Panel(
+                f"[bold green]Infrastructure Migration Plan Complete[/]\n\n"
+                f"[bold]Waves:[/]   {len(plan.waves)}\n"
+                f"[bold]VMs:[/]     {plan.total_apps}\n\n"
+                "[dim]Application refactoring and Kubernetes manifest generation skipped "
+                "(--infra-only mode).\n"
+                "To migrate VMs, use the vm_migration tool with action=replicate, then cutover.[/]",
+                title="[bold cyan]VM Migration Ready[/]",
+                border_style="cyan",
+            ))
+            self.state.phase = "complete"
+            self._print_final_summary()
+            return self.state
+
         max_wave = plan.waves[-1].wave_number if plan.waves else 1
         limit    = min(wave_limit or max_wave, max_wave)
 

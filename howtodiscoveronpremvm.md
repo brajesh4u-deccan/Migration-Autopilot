@@ -2,6 +2,21 @@
 
 This guide walks you through every step to discover VMs in your vCenter environment and migrate them to Azure using Migration Autopilot.
 
+
+Here is the complete reference for all CLI flags:
+
+Migration Autopilot — CLI Options & Arguments
+All Flags
+Flag	Short	What It Does
+(none)		Full interactive mode — wizard prompts for API key, provider, model, portfolio, approval at every gate
+--auto	-a	Auto-approve all gates — skips every human approval prompt; runs end-to-end unattended
+--offline	-o	No LLM key needed — replaces all AI narrative calls with template responses; all 17 tool handlers still run (in dry-run simulation)
+--demo	-d	Built-in demo portfolio — skips portfolio input; uses 6 pre-defined sample apps (payments-api, auth-service, legacy-erp, etc.)
+--infra-only	-i	Infrastructure migration mode — runs only Discovery → Analysis → Planning; skips refactoring, K8s manifests, CI/CD, and validation
+--config-only	-c	Save config only — runs the API/model setup wizard and writes .env, then exits without running any workflow
+
+
+
 ---
 
 ## Prerequisites

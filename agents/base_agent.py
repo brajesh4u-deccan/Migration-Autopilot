@@ -5,7 +5,7 @@ All specialized agents inherit from BaseAgent.
 Design principles:
 - Agents communicate with the LLM via OpenAI function-calling (tool_calls).
 - Every tool call is routed through GatedToolRunner (never called directly).
-- Agents are stateless between invocations; shared state lives in PortfolioState.
+- Agents are stateless between invocations; shared state lives in Portfolio State.
 - Prompts NEVER contain raw credentials; untrusted content is wrapped in
   <untrusted_input> tags before passing to the LLM.
 """

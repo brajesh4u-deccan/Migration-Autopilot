@@ -10,6 +10,8 @@ Usage:
     python main.py --auto         # auto-approve all gates
     python main.py --config-only  # only run API/model setup wizard
     python main.py --demo         # run with built-in demo portfolio
+    python main.py --infra-only   # VM/on-prem infrastructure discovery + wave plan only (no app refactoring)
+    python main.py --infra-only --offline --auto  # infra-only with no LLM key, fully automated
 """
 
 from __future__ import annotations
@@ -468,6 +470,7 @@ async def main(
     config_only: bool = False,
     demo:        bool = False,
     offline:     bool = False,
+    infra_only:  bool = False,
 ) -> None:
     """Main async entry point."""
     print_banner()
@@ -480,6 +483,17 @@ async def main(
             "[dim]Pass a real API key (omit --offline) for full LLM-powered analysis.[/]",
             border_style="yellow",
             title="[yellow]Demo Mode[/]",
+        ))
+        console.print()
+
+    if infra_only:
+        console.print(Panel(
+            "[bold cyan]INFRASTRUCTURE-ONLY MODE[/]\n"
+            "Runs: Discovery (vCenter/CSV) → Analysis (MRS scoring) → Planning (wave plan).\n"
+            "Skips: Application refactoring, Kubernetes manifest generation, CI/CD updates.\n"
+            "[dim]Use this mode to assess and plan VM migration without touching application code.[/]",
+            border_style="cyan",
+            title="[cyan]Infrastructure Migration Mode[/]",
         ))
         console.print()
 
@@ -498,7 +512,10 @@ async def main(
             cfg.api_key  = "offline-no-key"
 
     # ── 1b. vCenter / On-prem discovery wizard ───────────────────────────
-    if not offline and not demo:
+    if infra_only:
+        # Infra-only always runs the vCenter wizard (it's the whole point)
+        cfg = run_vcenter_wizard(cfg)
+    elif not offline and not demo:
         # Only show when running interactively (not in full-demo/offline mode)
         show_vcenter = Confirm.ask(
             "  Configure on-premises / vCenter VM discovery?",
@@ -508,7 +525,14 @@ async def main(
             cfg = run_vcenter_wizard(cfg)
 
     # ── 2. Portfolio input ─────────────────────────────────────────────
-    apps_input = collect_portfolio_input(use_demo=demo)
+    if infra_only:
+        # Infrastructure-only: build a synthetic apps_input from vCenter config
+        # so the orchestrator can route to vcenter discovery path.
+        # The actual VM list comes from the vCenter/file tools, not this list.
+        apps_input: list[dict[str, Any]] = [{"name": "vcenter-inventory", "repo_url": "", "criticality": "P1", "team": "infra-team"}]
+        console.print("[dim]Infrastructure-only mode: skipping application portfolio input.[/]\n")
+    else:
+        apps_input = collect_portfolio_input(use_demo=demo)
     if not apps_input:
         console.print("[red]No applications to process.[/]")
         return
@@ -556,6 +580,7 @@ async def main(
         state = await orchestrator.run_portfolio(
             apps_input = apps_input,
             wave_limit = run_opts.get("wave_limit"),
+            infra_only = infra_only,
         )
 
         # ── 5. Generate reports ────────────────────────────────────────
@@ -586,6 +611,7 @@ def parse_args() -> dict[str, bool]:
         "config_only": "--config-only" in args or "-c" in args,
         "demo":        "--demo"        in args or "-d" in args,
         "offline":     "--offline"     in args or "-o" in args,
+        "infra_only":  "--infra-only"  in args or "-i" in args,
     }
 
 

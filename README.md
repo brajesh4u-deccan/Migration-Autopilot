@@ -15,6 +15,18 @@ Assume integrations with:
 - Static analysis + security tools (SBOM, SAST, dependency scanning)
 - Internal standards: architecture patterns, security baselines, landing zone rules
 
+Flag          │ LLM calls │ Tool calls │ vCenter wizard │ App portfolio │ Refactoring │ Approval gates
+──────────────┼───────────┼────────────┼────────────────┼───────────────┼─────────────┼───────────────
+(none)        │  REAL     │  REAL      │  Optional      │  You enter    │  YES        │  Manual
+--offline     │  Template │  Simulated │  Optional      │  You enter    │  YES        │  Manual
+--demo        │  REAL     │  REAL      │  Skipped       │  Built-in     │  YES        │  Manual
+--auto        │  (same)   │  (same)    │  (same)        │  (same)       │  (same)     │  Auto-YES
+--infra-only  │  (same)   │  (same)    │  FORCED        │  Skipped      │  SKIPPED    │  Per-mode
+--config-only │  Skipped  │  Skipped   │  Skipped       │  Skipped      │  Skipped    │  Skipped
+
+
+
+
 EXPECTATIONS (FORMAT)
 Produce a structured design doc with:
 1) Problem statement & user personas
@@ -46,9 +58,7 @@ GitHub Copilot: Optimizing tool selection...# Migration Autopilot: Agentic AI Pl
 
 ### Problem Statement
 
-Enterprise portfolios accumulate hundreds to thousands of applications across heterogeneous stacks — bare-metal VMs, legacy containers, Kubernetes clusters, PaaS services, and cloud-native workloads — with inconsistent documentation, fragile dependency webs, and undocumented tribal knowledge. Traditional migration approaches rely on manual discovery workshops, point-in-time spreadsheet inventories, and sequentially contracted delivery squads. The result: multi-year programs with cost overruns, incomplete dependency maps, regression-causing refactoring, and failed migrations attributed to unknown runtime couplings.
-
-**Migration Autopilot** closes this gap by deploying a fleet of specialized AI agents that continuously discover, analyze, plan, refactor, validate, and orchestrate migrations — always grounded in evidence from real artifacts (code, telemetry, IaC, APIs) and subject to human-in-the-loop approval gates and enterprise policy enforcement.
+Ey
 
 ### Core Problems Addressed
 
